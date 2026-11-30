@@ -241,7 +241,8 @@ fn parse_inner<'c>(s: &str, decode: bool, rules: Rules) -> Result<Cookie<'c>, Pa
             // value is empty, and 5.7 step 7 uses the last one. An empty value
             // thus overrides an earlier Domain, making the cookie host-only.
             // A missing "=" also means an empty attribute-value (5.6 step 4).
-            ("domain", d) if rules == Rules::Rfc6265bis => {
+            // RFC 6265 5.2.3 instead says to ignore an empty Domain.
+            ("domain", d) if rules == Rules::Rfc6265bis || d.is_some_and(|d| !d.is_empty()) => {
                 let d = d.unwrap_or("");
                 // RFC 6265bis 5.6.3 step 3: "Convert the cookie-domain to lower
                 // case." Step 2 (removing a leading ".") is done by `domain()`.
@@ -251,22 +252,16 @@ fn parse_inner<'c>(s: &str, decode: bool, rules: Rules) -> Result<Cookie<'c>, Pa
                         .unwrap_or(CookieStr::Concrete(Cow::Borrowed(""))),
                 });
             },
-            ("domain", Some(d)) if !d.is_empty() => {
-                cookie.domain = Some(CookieStr::indexed(d, s).expect("domain sub"));
-            },
             // RFC 6265bis 5.6.4 step 1: "If the attribute-value is empty or if
             // the first character of the attribute-value is not %x2F ("/"):
             // Let cookie-path be the default-path." The default-path depends on
             // the request-uri, so it is represented by an empty path, leaving
             // `None` for a cookie without a `Path` attribute.
-            ("path", v) if rules == Rules::Rfc6265bis => {
+            ("path", v) => {
                 cookie.path = Some(match v.filter(|v| v.starts_with('/')) {
                     Some(v) => CookieStr::indexed(v, s).expect("path sub"),
                     None => CookieStr::Concrete(Cow::Borrowed("")),
                 });
-            },
-            ("path", Some(v)) => {
-                cookie.path = Some(CookieStr::indexed(v, s).expect("path sub"));
             },
             ("samesite", v) => {
                 let v = v.unwrap_or("");
@@ -630,8 +625,9 @@ mod tests {
             let cookie = Cookie::parse(format!("foo=bar;{0}Path{0}=/", space)).unwrap();
             assert_eq!(cookie.path(), None);
 
+            // The path doesn't start with `/`, so the default-path is used.
             let cookie = Cookie::parse(format!("foo=bar; Path={0}/{0}", space)).unwrap();
-            assert_eq!(cookie.path(), Some(&*format!("{0}/{0}", space)));
+            assert_eq!(cookie.path(), Some(""));
 
             let string = format!("foo=bar;{0}HttpOnly; Secure{0}", space);
             let cookie = Cookie::parse(string).unwrap();
@@ -850,6 +846,30 @@ mod tests {
         assert_eq!(Cookie::parse_rfc6265bis("a=b; path=/x; path").unwrap().path(), Some(""));
         assert_eq!(Cookie::parse_rfc6265bis("a=b; path=/x").unwrap().path(), Some("/x"));
         assert_eq!(Cookie::parse_rfc6265bis("a=b").unwrap().path(), None);
+    }
+
+    /// RFC 6265 5.2.3, 5.2.4; RFC 6265bis 5.6.3, 5.6.4
+    #[test]
+    fn normalized_domain_and_path() {
+        for parse in [Cookie::parse, Cookie::parse_rfc6265bis] {
+            let c = parse("a=b; Domain=.Example.COM; Path=").unwrap();
+            assert_eq!(c.domain(), Some("example.com"));
+            assert_eq!(c.domain_verbatim(), Some(".example.com"));
+            assert_eq!(c.path(), Some(""));
+
+            let c = parse("a=b; Domain=A.com; Domain=B.com; Path=/x; Path=y").unwrap();
+            assert_eq!(c.domain(), Some("b.com"));
+            assert_eq!(c.path(), Some(""));
+
+            let c = parse("a=b; Path").unwrap();
+            assert_eq!(c.path(), Some(""));
+        }
+
+        // RFC 6265 ignores an empty Domain; RFC 6265bis makes it host-only.
+        let c = Cookie::parse("a=b; Domain=X.com; Domain=").unwrap();
+        assert_eq!(c.domain(), Some("x.com"));
+        let c = Cookie::parse_rfc6265bis("a=b; Domain=X.com; Domain=").unwrap();
+        assert_eq!(c.domain(), Some(""));
     }
 
     /// RFC 6265bis 5.6.7, 5.7 step 17

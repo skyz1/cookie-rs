@@ -382,6 +382,8 @@ impl<'c> Cookie<'c> {
     /// This is the counterpart to [`Cookie::unescaped()`]. To parse a cookie
     /// written with [`Cookie::encoded()`], use [`Cookie::parse_encoded()`].
     ///
+    /// When the cookie specifies the default-path, `path()` returns `Some("")`.
+    ///
     /// # Example
     ///
     /// ```
@@ -410,10 +412,7 @@ impl<'c> Cookie<'c> {
     ///   * rejects a cookie whose name and value exceed 4096 octets,
     ///   * ignores any attribute whose value exceeds 1024 octets,
     ///   * lets an empty `Domain` override an earlier one, so that the cookie
-    ///     is host-only, and lower-cases the domain,
-    ///   * sets `path()` to `Some("")` when the last `Path` is empty or does
-    ///     not start with `/`, meaning the default-path should be used, and
-    ///     leaves it `None` when there is no `Path` attribute,
+    ///     is host-only,
     ///   * sets `same_site()` to `None`, the default, when the last `SameSite`
     ///     is missing a value or has an invalid one,
     ///   * applies the checks of the [storage model] that need only the cookie
