@@ -411,6 +411,10 @@ impl<'c> Cookie<'c> {
     /// specified by the [parsing algorithm] of RFC 6265bis. Does not perform
     /// any percent-decoding, which the algorithm forbids.
     ///
+    /// The input must be valid UTF-8. RFC 6265bis parses the header as octets,
+    /// so a header value containing non-UTF-8 bytes must be rejected or converted
+    /// by the caller before parsing.
+    ///
     /// Unlike [`Cookie::parse()`], this method:
     ///
     ///   * accepts a nameless cookie, i.e, `value` or `=value`, but rejects one
@@ -428,8 +432,9 @@ impl<'c> Cookie<'c> {
     ///     is not `Secure`.
     ///
     /// Checks that depend on the request or the cookie store are left to the
-    /// user agent. Furthermore, a [lifetime limit] (recommended 400 days) on
-    /// `Expires` and `Max-Age` is not enforced and up to the user agent.
+    /// user agent. Furthermore, the user agent must apply a [lifetime limit]
+    /// (recommended 400 days) to `Expires` and `Max-Age` before storing the
+    /// cookie.
     ///
     /// [parsing algorithm]: https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-rfc6265bis-22#section-5.6
     /// [storage model]: https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-rfc6265bis-22#section-5.7
