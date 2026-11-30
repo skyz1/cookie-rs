@@ -123,6 +123,9 @@ enum CookieStr<'c> {
     Indexed(usize, usize),
     /// A string derived from a concrete string.
     Concrete(Cow<'c, str>),
+    /// A concrete string normalized from the string at indexes (start, end),
+    /// which remains available as the raw string.
+    Normalized(usize, usize, Cow<'c, str>),
 }
 
 impl<'c> CookieStr<'c> {
@@ -162,14 +165,14 @@ impl<'c> CookieStr<'c> {
                     converting indexed str to str! (This is a module invariant.)");
                 &s[i..j]
             },
-            CookieStr::Concrete(ref cstr) => cstr,
+            CookieStr::Concrete(ref cstr) | CookieStr::Normalized(_, _, ref cstr) => cstr,
         }
     }
 
     #[allow(clippy::ptr_arg)]
     fn to_raw_str<'s, 'b: 's>(&'s self, string: &'s Cow<'b, str>) -> Option<&'b str> {
         match *self {
-            CookieStr::Indexed(i, j) => {
+            CookieStr::Indexed(i, j) | CookieStr::Normalized(i, j, _) => {
                 match *string {
                     Cow::Borrowed(s) => Some(&s[i..j]),
                     Cow::Owned(_) => None,
@@ -186,6 +189,7 @@ impl<'c> CookieStr<'c> {
             Indexed(a, b) => Indexed(a, b),
             Concrete(Cow::Owned(c)) => Concrete(Cow::Owned(c)),
             Concrete(Cow::Borrowed(c)) => Concrete(Cow::Owned(c.into())),
+            Normalized(a, b, c) => Normalized(a, b, Cow::Owned(c.into_owned())),
         }
     }
 }
@@ -383,6 +387,9 @@ impl<'c> Cookie<'c> {
     /// written with [`Cookie::encoded()`], use [`Cookie::parse_encoded()`].
     ///
     /// When the cookie specifies the default-path, `path()` returns `Some("")`.
+    ///
+    /// [`Cookie::domain_raw()`] and [`Cookie::path_raw()`] return the values
+    /// as written without normalization.
     ///
     /// # Example
     ///

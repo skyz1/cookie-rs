@@ -199,6 +199,8 @@ fn parse_inner<'c>(s: &str, decode: bool, rules: Rules) -> Result<Cookie<'c>, Pa
         partitioned: None,
     };
 
+    // The last `Domain` and `Path` values, normalized once parsing is done.
+    let (mut domain, mut path) = (None, None);
     for attr in attributes {
         let (key, value) = match attr.find('=') {
             Some(i) => (trim(&attr[..i]), Some(trim(&attr[(i + 1)..]))),
@@ -243,26 +245,9 @@ fn parse_inner<'c>(s: &str, decode: bool, rules: Rules) -> Result<Cookie<'c>, Pa
             // A missing "=" also means an empty attribute-value (5.6 step 4).
             // RFC 6265 5.2.3 instead says to ignore an empty Domain.
             ("domain", d) if rules == Rules::Rfc6265bis || d.is_some_and(|d| !d.is_empty()) => {
-                let d = d.unwrap_or("");
-                // RFC 6265bis 5.6.3 step 3: "Convert the cookie-domain to lower
-                // case." Step 2 (removing a leading ".") is done by `domain()`.
-                cookie.domain = Some(match d.bytes().any(|b| b.is_ascii_uppercase()) {
-                    true => CookieStr::Concrete(Cow::Owned(d.to_ascii_lowercase())),
-                    false => CookieStr::indexed(d, s)
-                        .unwrap_or(CookieStr::Concrete(Cow::Borrowed(""))),
-                });
+                domain = Some(d.unwrap_or(&attr[attr.len()..]));
             },
-            // RFC 6265bis 5.6.4 step 1: "If the attribute-value is empty or if
-            // the first character of the attribute-value is not %x2F ("/"):
-            // Let cookie-path be the default-path." The default-path depends on
-            // the request-uri, so it is represented by an empty path, leaving
-            // `None` for a cookie without a `Path` attribute.
-            ("path", v) => {
-                cookie.path = Some(match v.filter(|v| v.starts_with('/')) {
-                    Some(v) => CookieStr::indexed(v, s).expect("path sub"),
-                    None => CookieStr::Concrete(Cow::Borrowed("")),
-                });
-            },
+            ("path", v) => path = Some(v.unwrap_or(&attr[attr.len()..])),
             ("samesite", v) => {
                 let v = v.unwrap_or("");
                 if v.eq_ignore_ascii_case("strict") {
@@ -299,7 +284,38 @@ fn parse_inner<'c>(s: &str, decode: bool, rules: Rules) -> Result<Cookie<'c>, Pa
         }
     }
 
+    // RFC 6265bis 5.6.3 step 3: "Convert the cookie-domain to lower case."
+    // Step 2 (removing a leading ".") is done by `domain()`.
+    cookie.domain = domain.map(|d| {
+        let (i, j) = indices(d, s);
+        match d.bytes().any(|b| b.is_ascii_uppercase()) {
+            true => CookieStr::Normalized(i, j, Cow::Owned(d.to_ascii_lowercase())),
+            false => CookieStr::Indexed(i, j),
+        }
+    });
+
+    // RFC 6265bis 5.6.4 step 1: "If the attribute-value is empty or if the
+    // first character of the attribute-value is not %x2F ("/"): Let
+    // cookie-path be the default-path."
+    // The default-path depends on the request-uri, so it is represented by
+    // an empty path, leaving `None` for a cookie without a `Path` attribute.
+    cookie.path = path.map(|p| {
+        let (i, j) = indices(p, s);
+        match p.starts_with('/') {
+            true => CookieStr::Indexed(i, j),
+            false => CookieStr::Normalized(i, j, Cow::Borrowed("")),
+        }
+    });
+
     Ok(cookie)
+}
+
+/// Returns the start and end indices of `needle`, a substring of `haystack`.
+fn indices(needle: &str, haystack: &str) -> (usize, usize) {
+    match CookieStr::indexed(needle, haystack) {
+        Some(CookieStr::Indexed(i, j)) => (i, j),
+        _ => unreachable!("attribute values are substrings of the cookie string"),
+    }
 }
 
 /// Applies the checks of the RFC 6265bis storage model (section 5.7) that
@@ -850,26 +866,32 @@ mod tests {
 
     /// RFC 6265 5.2.3, 5.2.4; RFC 6265bis 5.6.3, 5.6.4
     #[test]
-    fn normalized_domain_and_path() {
+    fn normalized_domain_and_path_keep_raw() {
         for parse in [Cookie::parse, Cookie::parse_rfc6265bis] {
             let c = parse("a=b; Domain=.Example.COM; Path=").unwrap();
             assert_eq!(c.domain(), Some("example.com"));
             assert_eq!(c.domain_verbatim(), Some(".example.com"));
+            assert_eq!(c.domain_raw(), Some(".Example.COM"));
             assert_eq!(c.path(), Some(""));
+            assert_eq!(c.path_raw(), Some(""));
 
             let c = parse("a=b; Domain=A.com; Domain=B.com; Path=/x; Path=y").unwrap();
+            assert_eq!(c.domain_raw(), Some("B.com"));
             assert_eq!(c.domain(), Some("b.com"));
-            assert_eq!(c.path(), Some(""));
+            assert_eq!((c.path(), c.path_raw()), (Some(""), Some("y")));
 
             let c = parse("a=b; Path").unwrap();
-            assert_eq!(c.path(), Some(""));
+            assert_eq!((c.path(), c.path_raw()), (Some(""), Some("")));
+
+            let c = parse("a=b; Domain=X.com").unwrap().into_owned();
+            assert_eq!((c.domain(), c.domain_raw()), (Some("x.com"), None));
         }
 
         // RFC 6265 ignores an empty Domain; RFC 6265bis makes it host-only.
         let c = Cookie::parse("a=b; Domain=X.com; Domain=").unwrap();
-        assert_eq!(c.domain(), Some("x.com"));
+        assert_eq!((c.domain(), c.domain_raw()), (Some("x.com"), Some("X.com")));
         let c = Cookie::parse_rfc6265bis("a=b; Domain=X.com; Domain=").unwrap();
-        assert_eq!(c.domain(), Some(""));
+        assert_eq!((c.domain(), c.domain_raw()), (Some(""), Some("")));
     }
 
     /// RFC 6265bis 5.6.7, 5.7 step 17
